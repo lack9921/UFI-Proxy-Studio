@@ -126,7 +126,7 @@ echo "${marker}:$code"
  };
 
  // Unified Clash for UFI bridge via /data/clash/Scripts/debug_service.sh
- const PLUGIN_VERSION = '2.1.3';
+ const PLUGIN_VERSION = '2.2.0';
  const PLUGIN_REPO = 'lack9921/UFI-Proxy-Studio';
  const runSubscriptionBridge = async (action, _argument = '') => {
   if (action === 'status') {
@@ -3048,10 +3048,12 @@ grep -qxF 'inotifyd /data/clash/Scripts/Clash.Inotify "/data/clash/Clash" >> /de
    if (!manifest?.version || !manifest?.sha256 || !manifest?.plugin_url) {
     throw new Error('manifest.json 格式无效');
    }
+   const backendItems = manifest.backend && typeof manifest.backend === 'object' ? Object.entries(manifest.backend) : [];
+   const backendLabel = backendItems.length ? ' + 设备后端脚本 (debug_api.sh / debug_service.sh)' : '';
    const ok = await askConfirm(
     'clash_plugin_self_update',
     '原地更新 Clash for UFI',
-    `当前版本: v${PLUGIN_VERSION}\n远端版本: v${manifest.version}\n说明: ${manifest.notes || '功能与调试优化'}\n\n将严格校验 SHA-256 并只替换 Clash for UFI 插件块，保留其余插件不动。`,
+    `当前版本: v${PLUGIN_VERSION}\n远端版本: v${manifest.version}\n说明: ${manifest.notes || '功能与调试优化'}\n\n将严格校验 SHA-256，先同步${backendLabel || '插件资源'}，再只替换 Clash for UFI 插件块，保留其余插件不动。`,
     manifest.version === PLUGIN_VERSION ? '强制重装' : '立即更新',
     '取消',
    );
@@ -3064,6 +3066,60 @@ grep -qxF 'inotifyd /data/clash/Scripts/Clash.Inotify "/data/clash/Clash" >> /de
    }
    if (!newPluginHtml.includes('mm_action_box') || !newPluginHtml.includes('Clash.Core')) {
     throw new Error('插件结构哨兵校验失败，已中止写入');
+   }
+   const ALLOWED_BACKEND_TARGETS = new Set([
+    '/data/clash/Scripts/debug_api.sh',
+    '/data/clash/Scripts/debug_service.sh',
+   ]);
+   const deployedBackend = [];
+   if (backendItems.length) {
+    pluginUpdateBtn.textContent = '校验并更新后端…';
+    const encodeUtf8Base64 = (text) => {
+     const bytes = new TextEncoder().encode(text);
+     let bin = '';
+     for (let idx = 0; idx < bytes.length; idx += 1) bin += String.fromCharCode(bytes[idx]);
+     return btoa(bin);
+    };
+    const preparedScripts = [];
+    for (const [key, item] of backendItems) {
+     if (!item?.url || !item?.sha256 || !ALLOWED_BACKEND_TARGETS.has(item?.target)) {
+      throw new Error(`后端清单条目无效: ${key}`);
+     }
+     const rawScript = (await fetchViaUfiProxy(item.url)).replace(/\r\n/g, '\n');
+     const scriptSha = sha256Hex(rawScript);
+     if (scriptSha !== String(item.sha256).toLowerCase()) {
+      throw new Error(`后端 ${key} SHA-256 校验失败 (${scriptSha.slice(0,12)}...)`);
+     }
+     if (!rawScript.startsWith('#!/system/bin/sh\n')) {
+      throw new Error(`后端 ${key} 缺少 #!/system/bin/sh 头`);
+     }
+     preparedScripts.push({ key, target: item.target, content: rawScript });
+    }
+    let needDebugServiceRestart = false;
+    for (const entry of preparedScripts) {
+     const b64 = encodeUtf8Base64(entry.content);
+     const tmpB64 = `${entry.target}.b64.tmp`;
+     const tmpSh = `${entry.target}.new.tmp`;
+     await runRootChecked(`rm -f ${shellQuote(tmpB64)} ${shellQuote(tmpSh)} && mkdir -p /data/clash/Scripts`, 8000);
+     for (let offset = 0; offset < b64.length; offset += 8192) {
+      const chunk = b64.slice(offset, offset + 8192);
+      await runRootChecked(`printf '%s' ${shellQuote(chunk)} >> ${shellQuote(tmpB64)}`, 8000);
+     }
+     await runRootChecked(
+      `base64 -d ${shellQuote(tmpB64)} > ${shellQuote(tmpSh)} && rm -f ${shellQuote(tmpB64)} && sh -n ${shellQuote(tmpSh)} && ([ ! -f ${shellQuote(entry.target)} ] || cp -p ${shellQuote(entry.target)} ${shellQuote(entry.target + '.bak')}) && chmod 700 ${shellQuote(tmpSh)} && mv -f ${shellQuote(tmpSh)} ${shellQuote(entry.target)}`,
+      12000,
+     );
+     deployedBackend.push(entry.key);
+     if (entry.key === 'debug_service') needDebugServiceRestart = true;
+    }
+    if (needDebugServiceRestart) {
+     const st = await runShellWithRoot('/data/clash/Scripts/debug_service.sh status 2>/dev/null || echo "{}"', 6000);
+     let stJson = {};
+     try { stJson = JSON.parse((st.content || '').trim()); } catch (_) {}
+     if (stJson.running) {
+      await runRootChecked('/data/clash/Scripts/debug_service.sh restart', 10000);
+     }
+    }
    }
    const headRes = await fetch('/api/get_custom_head', { cache: 'no-store' });
    if (!headRes.ok) throw new Error(`读取插件列表失败 (${headRes.status})`);
@@ -3102,7 +3158,13 @@ grep -qxF 'inotifyd /data/clash/Scripts/Clash.Inotify "/data/clash/Clash" >> /de
    if (!saveRes.ok || saveJson.error) {
     throw new Error(saveJson.error || `保存失败 (${saveRes.status})，请确认已登录高级后台`);
    }
-   createToast(`插件已更新至 v${manifest.version}，2 秒后刷新页面生效…`, 'green', 4000);
+   createToast(
+    deployedBackend.length
+     ? `插件与后端 (${deployedBackend.join(', ')}) 已更新至 v${manifest.version}，2 秒后刷新页面生效…`
+     : `插件已更新至 v${manifest.version}，2 秒后刷新页面生效…`,
+    'green',
+    4000,
+   );
    setTimeout(() => location.reload(), 1800);
   } catch (err) {
    createToast(`插件更新失败: ${err?.message || err}`, 'red', 6500);
@@ -3157,7 +3219,7 @@ grep -qxF 'inotifyd /data/clash/Scripts/Clash.Inotify "/data/clash/Clash" >> /de
    </div>
   </div>
   <div id="mm_dbg_token_row" style="display:none;margin-bottom:6px;word-break:break-all;">Token: <code id="mm_dbg_token_val"></code></div>
-  <div style="opacity:.82;line-height:1.5;">接口：<code>GET /v1/overview</code> · <code>/v1/network</code> · <code>/v1/mihomo/summary</code> · <code>/v1/config/meta</code> · <code>/v1/logs</code> · <code>POST /v1/subscription/refresh</code> · <code>/v1/probe/latency</code> · <code>/v1/probe/download</code></div>
+  <div style="opacity:.82;line-height:1.5;">接口：<code>GET /v1/overview</code> · <code>/v1/network</code> · <code>/v1/mihomo/summary</code> · <code>/v1/config/meta</code> · <code>/v1/logs</code> · <code>POST /v1/subscription/refresh</code> · <code>/v1/probe/latency</code> · <code>/v1/probe/download</code> · <code>/v1/mihomo/select</code> · <code>/v1/core/upload</code></div>
  `;
  advDrawer.appendChild(advBtnRow);
  advDrawer.appendChild(debugBox);
