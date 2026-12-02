@@ -425,23 +425,186 @@ case "$method $path" in
             send_json 502 "Bad Gateway" '{"ok":false,"error":"mihomo controller unreachable"}'
             exit 0
         fi
-        leaf_names=$(printf '%s' "$proxies_raw" | "$JQ" -r '.proxies | to_entries[] | select(.value.all == null and .value.type != "Selector" and .value.type != "URLTest" and .value.type != "Fallback" and .value.type != "LoadBalance" and .value.type != "Direct" and .value.type != "Reject" and .value.type != "Compatible" and .value.type != "Pass") | .key')
+        req_name=""
+        req_url=""
+        req_timeout="5000"
+        if [ -n "$req_body" ]; then
+            req_name=$(printf '%s' "$req_body" | "$JQ" -r '.name // ""' 2>/dev/null || true)
+            req_url=$(printf '%s' "$req_body" | "$JQ" -r '.url // ""' 2>/dev/null || true)
+            req_timeout=$(printf '%s' "$req_body" | "$JQ" -r '.timeout // 5000' 2>/dev/null | tr -dc '0-9')
+        fi
+        [ -z "$req_timeout" ] && req_timeout=5000
+        [ "$req_timeout" -lt 500 ] && req_timeout=500
+        [ "$req_timeout" -gt 15000 ] && req_timeout=15000
+        probe_url="https://www.gstatic.com/generate_204"
+        if [ -n "$req_url" ]; then
+            case "$req_url" in
+                http://*|https://*) probe_url="$req_url" ;;
+                *)
+                    send_json 400 "Bad Request" '{"ok":false,"error":"url must start with http:// or https://"}'
+                    exit 0
+                    ;;
+            esac
+        fi
+        enc_url=$(printf '%s' "$probe_url" | "$JQ" -sRr '@uri')
+        curl_max=$(( (req_timeout + 1999) / 1000 + 1 ))
+        if [ -n "$req_name" ]; then
+            exists=$(printf '%s' "$proxies_raw" | "$JQ" -r --arg n "$req_name" 'if .proxies[$n] != null then "1" else "" end' 2>/dev/null || true)
+            if [ -z "$exists" ]; then
+                send_json 404 "Not Found" '{"ok":false,"error":"proxy not found"}'
+                exit 0
+            fi
+            leaf_names="$req_name"
+            probe_mode="single"
+        else
+            leaf_names=$(printf '%s' "$proxies_raw" | "$JQ" -r '.proxies | to_entries[] | select(.value.all == null and .value.type != "Selector" and .value.type != "URLTest" and .value.type != "Fallback" and .value.type != "LoadBalance" and .value.type != "Direct" and .value.type != "Reject" and .value.type != "Compatible" and .value.type != "Pass") | .key')
+            probe_mode="all"
+        fi
         sec=$(mihomo_secret)
         results="[]"
         while IFS= read -r pname; do
             [ -z "$pname" ] && continue
             enc=$(printf '%s' "$pname" | "$JQ" -sRr '@uri')
             if [ -n "$sec" ]; then
-                res=$("$CURL" -sS --max-time 6 -H "Authorization: Bearer $sec" "${MIHOMO_API}/proxies/${enc}/delay?timeout=5000&url=https%3A%2F%2Fwww.gstatic.com%2Fgenerate_204" 2>/dev/null || echo '{"message":"timeout"}')
+                res=$("$CURL" -sS --max-time "$curl_max" -H "Authorization: Bearer $sec" "${MIHOMO_API}/proxies/${enc}/delay?timeout=${req_timeout}&url=${enc_url}" 2>/dev/null || echo '{"message":"timeout"}')
             else
-                res=$("$CURL" -sS --max-time 6 "${MIHOMO_API}/proxies/${enc}/delay?timeout=5000&url=https%3A%2F%2Fwww.gstatic.com%2Fgenerate_204" 2>/dev/null || echo '{"message":"timeout"}')
+                res=$("$CURL" -sS --max-time "$curl_max" "${MIHOMO_API}/proxies/${enc}/delay?timeout=${req_timeout}&url=${enc_url}" 2>/dev/null || echo '{"message":"timeout"}')
             fi
-            results=$(printf '%s' "$results" | "$JQ" --arg n "$pname" --argjson r "$res" '. + [{name:$n, delay:($r.delay // null), error:($r.message // null)}]')
+            results=$(printf '%s' "$results" | "$JQ" --arg n "$pname" --argjson r "$res" '. + [{name:$n, delay:($r.delay // null), error:($r.message // null)}]' 2>/dev/null || printf '%s' "$results")
         done <<EOF
 $leaf_names
 EOF
-        audit_log "probe_latency" "0" ""
-        send_json 200 "OK" "$("$JQ" -n --argjson res "$results" '{ok:true, results:$res}')"
+        audit_log "probe_latency" "0" "mode=$probe_mode"
+        send_json 200 "OK" "$("$JQ" -n --arg m "$probe_mode" --argjson res "$results" '{ok:true, mode:$m, results:$res}')"
+        ;;
+
+    "POST /v1/probe/download")
+        dl_url="https://speed.cloudflare.com/__down?bytes=5242880"
+        dl_port=""
+        dl_max_time="15"
+        dl_group=""
+        dl_name=""
+        if [ -n "$req_body" ]; then
+            u=$(printf '%s' "$req_body" | "$JQ" -r '.url // ""' 2>/dev/null || true)
+            [ -n "$u" ] && dl_url="$u"
+            dl_port=$(printf '%s' "$req_body" | "$JQ" -r '.port // ""' 2>/dev/null | tr -dc '0-9')
+            mt=$(printf '%s' "$req_body" | "$JQ" -r '.max_time // 15' 2>/dev/null | tr -dc '0-9')
+            [ -n "$mt" ] && dl_max_time="$mt"
+            dl_group=$(printf '%s' "$req_body" | "$JQ" -r '.group // ""' 2>/dev/null || true)
+            dl_name=$(printf '%s' "$req_body" | "$JQ" -r '.name // ""' 2>/dev/null || true)
+        fi
+        case "$dl_url" in
+            http://*|https://*) ;;
+            *)
+                send_json 400 "Bad Request" '{"ok":false,"error":"url must start with http:// or https://"}'
+                exit 0
+                ;;
+        esac
+        if [ -z "$dl_port" ]; then
+            dl_port=$("$YQ" e '.mixed-port // 7890' "$CLASH_CFG" 2>/dev/null | tr -dc '0-9')
+        fi
+        [ -z "$dl_port" ] || [ "$dl_port" -eq 0 ] 2>/dev/null && dl_port=7890
+        if [ "$dl_port" -lt 1024 ] || [ "$dl_port" -gt 65535 ]; then
+            send_json 400 "Bad Request" '{"ok":false,"error":"invalid proxy port (1024..65535)"}'
+            exit 0
+        fi
+        [ -z "$dl_max_time" ] && dl_max_time=15
+        [ "$dl_max_time" -lt 1 ] && dl_max_time=1
+        [ "$dl_max_time" -gt 30 ] && dl_max_time=30
+
+        prev_selected=""
+        switched="false"
+        restored="false"
+        if [ -n "$dl_group" ] || [ -n "$dl_name" ]; then
+            if [ -z "$dl_group" ] || [ -z "$dl_name" ]; then
+                send_json 400 "Bad Request" '{"ok":false,"error":"both group and name are required when temporary switch is requested"}'
+                exit 0
+            fi
+            if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+                send_json 409 "Conflict" '{"ok":false,"error":"another control action is in progress"}'
+                exit 0
+            fi
+            proxies_raw=$(mihomo_get "/proxies")
+            if [ -z "$proxies_raw" ]; then
+                rmdir "$LOCK_DIR" 2>/dev/null || true
+                send_json 502 "Bad Gateway" '{"ok":false,"error":"mihomo controller unreachable"}'
+                exit 0
+            fi
+            prev_selected=$(printf '%s' "$proxies_raw" | "$JQ" -r --arg g "$dl_group" '.proxies[$g].now // ""' 2>/dev/null || true)
+            sec=$(mihomo_secret)
+            enc_g=$(printf '%s' "$dl_group" | "$JQ" -sRr '@uri')
+            restore_proxy() {
+                if [ "$switched" = "true" ] && [ -n "$prev_selected" ] && [ "$prev_selected" != "$dl_name" ]; then
+                    r_payload=$("$JQ" -n --arg n "$prev_selected" '{name:$n}')
+                    if [ -n "$sec" ]; then
+                        "$CURL" -fsS --max-time 5 -X PUT -H "Authorization: Bearer $sec" -H "Content-Type: application/json" -d "$r_payload" "${MIHOMO_API}/proxies/${enc_g}" >/dev/null 2>&1 || true
+                    else
+                        "$CURL" -fsS --max-time 5 -X PUT -H "Content-Type: application/json" -d "$r_payload" "${MIHOMO_API}/proxies/${enc_g}" >/dev/null 2>&1 || true
+                    fi
+                fi
+                rmdir "$LOCK_DIR" 2>/dev/null || true
+            }
+            trap restore_proxy EXIT
+            if [ "$prev_selected" != "$dl_name" ]; then
+                s_payload=$("$JQ" -n --arg n "$dl_name" '{name:$n}')
+                if [ -n "$sec" ]; then
+                    "$CURL" -fsS --max-time 5 -X PUT -H "Authorization: Bearer $sec" -H "Content-Type: application/json" -d "$s_payload" "${MIHOMO_API}/proxies/${enc_g}" >/dev/null 2>&1
+                else
+                    "$CURL" -fsS --max-time 5 -X PUT -H "Content-Type: application/json" -d "$s_payload" "${MIHOMO_API}/proxies/${enc_g}" >/dev/null 2>&1
+                fi
+                if [ $? -ne 0 ]; then
+                    send_json 400 "Bad Request" '{"ok":false,"error":"failed to switch target group/proxy"}'
+                    exit 0
+                fi
+                switched="true"
+            fi
+        fi
+
+        metrics=$("$CURL" -sS -o /dev/null --proxy "http://127.0.0.1:${dl_port}" --max-time "$dl_max_time" -w '%{http_code} %{size_download} %{speed_download} %{time_namelookup} %{time_connect} %{time_appconnect} %{time_starttransfer} %{time_total}' -- "$dl_url" 2>/dev/null)
+        curl_rc=$?
+
+        if [ "$switched" = "true" ] && [ -n "$prev_selected" ] && [ "$prev_selected" != "$dl_name" ]; then
+            r_payload=$("$JQ" -n --arg n "$prev_selected" '{name:$n}')
+            if [ -n "$sec" ]; then
+                "$CURL" -fsS --max-time 5 -X PUT -H "Authorization: Bearer $sec" -H "Content-Type: application/json" -d "$r_payload" "${MIHOMO_API}/proxies/${enc_g}" >/dev/null 2>&1 && restored="true"
+            else
+                "$CURL" -fsS --max-time 5 -X PUT -H "Content-Type: application/json" -d "$r_payload" "${MIHOMO_API}/proxies/${enc_g}" >/dev/null 2>&1 && restored="true"
+            fi
+            switched="false"
+        fi
+        if [ -n "$dl_group" ]; then
+            rmdir "$LOCK_DIR" 2>/dev/null || true
+            trap - EXIT
+        fi
+
+        set -- $metrics
+        http_code="${1:-0}"
+        size_dl="${2:-0}"
+        speed_bps="${3:-0}"
+        t_dns="${4:-0}"
+        t_conn="${5:-0}"
+        t_tls="${6:-0}"
+        t_ttfb="${7:-0}"
+        t_tot="${8:-0}"
+        audit_log "probe_download" "$curl_rc" "port=$dl_port code=$http_code"
+        body=$("$JQ" -n \
+            --argjson ok "$([ $curl_rc -eq 0 ] && [ "$http_code" != "000" ] && echo true || echo false)" \
+            --argjson port "$dl_port" \
+            --argjson curl_rc "$curl_rc" \
+            --argjson http_code "${http_code:-0}" \
+            --argjson size_download "${size_dl:-0}" \
+            --argjson speed_download_bps "${speed_bps:-0}" \
+            --argjson time_namelookup "${t_dns:-0}" \
+            --argjson time_connect "${t_conn:-0}" \
+            --argjson time_appconnect "${t_tls:-0}" \
+            --argjson time_starttransfer "${t_ttfb:-0}" \
+            --argjson time_total "${t_tot:-0}" \
+            --arg group "$dl_group" \
+            --arg target "$dl_name" \
+            --arg prev "$prev_selected" \
+            --argjson restored "$restored" \
+            '{ok:$ok, port:$port, curl_rc:$curl_rc, http_code:$http_code, size_download:$size_download, speed_download_bps:$speed_download_bps, speed_mbps:(($speed_download_bps * 8) / 1000000), time_namelookup:$time_namelookup, time_connect:$time_connect, time_appconnect:$time_appconnect, time_starttransfer:$time_starttransfer, time_total:$time_total, group:$group, target:$target, previous_selected:$prev, restored:$restored}')
+        send_json 200 "OK" "$body"
         ;;
 
     "POST /v1/mihomo/select")

@@ -126,7 +126,7 @@ echo "${marker}:$code"
  };
 
  // Unified Clash for UFI bridge via /data/clash/Scripts/debug_service.sh
- const PLUGIN_VERSION = '2.1.2';
+ const PLUGIN_VERSION = '2.1.3';
  const PLUGIN_REPO = 'lack9921/UFI-Proxy-Studio';
  const runSubscriptionBridge = async (action, _argument = '') => {
   if (action === 'status') {
@@ -3157,7 +3157,7 @@ grep -qxF 'inotifyd /data/clash/Scripts/Clash.Inotify "/data/clash/Clash" >> /de
    </div>
   </div>
   <div id="mm_dbg_token_row" style="display:none;margin-bottom:6px;word-break:break-all;">Token: <code id="mm_dbg_token_val"></code></div>
-  <div style="opacity:.82;line-height:1.5;">接口：<code>GET /v1/overview</code> · <code>/v1/network</code> · <code>/v1/mihomo/summary</code> · <code>/v1/config/meta</code> · <code>/v1/logs</code> · <code>POST /v1/subscription/refresh</code> · <code>/v1/probe/latency</code></div>
+  <div style="opacity:.82;line-height:1.5;">接口：<code>GET /v1/overview</code> · <code>/v1/network</code> · <code>/v1/mihomo/summary</code> · <code>/v1/config/meta</code> · <code>/v1/logs</code> · <code>POST /v1/subscription/refresh</code> · <code>/v1/probe/latency</code> · <code>/v1/probe/download</code></div>
  `;
  advDrawer.appendChild(advBtnRow);
  advDrawer.appendChild(debugBox);
