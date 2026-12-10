@@ -126,7 +126,7 @@ echo "${marker}:$code"
  };
 
  // Unified Clash for UFI bridge via /data/clash/Scripts/debug_service.sh
- const PLUGIN_VERSION = '2.3.0';
+ const PLUGIN_VERSION = '2.3.1';
  const PLUGIN_REPO = 'lack9921/UFI-Proxy-Studio';
  const runSubscriptionBridge = async (action, _argument = '') => {
   if (action === 'status') {
@@ -3048,7 +3048,10 @@ grep -qxF 'inotifyd /data/clash/Scripts/Clash.Inotify "/data/clash/Clash" >> /de
    if (!manifest?.version || !manifest?.sha256 || !manifest?.plugin_url) {
     throw new Error('manifest.json 格式无效');
    }
-   const backendItems = manifest.backend && typeof manifest.backend === 'object' ? Object.entries(manifest.backend) : [];
+   const backendItems = [
+    ...(manifest.backend && typeof manifest.backend === 'object' ? Object.entries(manifest.backend) : []),
+    ...(manifest.scripts && typeof manifest.scripts === 'object' ? Object.entries(manifest.scripts) : []),
+   ];
    const backendLabel = backendItems.length ? ' + 设备后端脚本 (debug_api.sh / debug_service.sh / main.sh)' : '';
    const ok = await askConfirm(
     'clash_plugin_self_update',
