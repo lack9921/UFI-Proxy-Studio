@@ -1,9 +1,9 @@
 {
-  "version": "2.2.0",
+  "version": "2.3.0",
   "plugin_name": "Clash for UFI",
-  "sha256": "58696a83db387e33d2b7d436a84737a7955e2194d4dc854f6314b6089b9029c0",
+  "sha256": "39c3983e8b36076af50838630e70bacfaf0cf699cd7d91d32e0b56b6f0cf98b0",
   "plugin_url": "https://raw.githubusercontent.com/lack9921/UFI-Proxy-Studio/main/dist/clash-for-ufi.js",
-  "notes": "v2.2.0: atomic backend script sync (debug_api.sh & debug_service.sh) during plugin self-update + single-node probe/latency & probe/download",
+  "notes": "v2.3.0: add IPv6 TProxy takeover (CLASH_V6 + table 106 + IPv6 DNS fallback) in main.sh and include main.sh in atomic backend sync",
   "backend": {
     "debug_api": {
       "url": "https://raw.githubusercontent.com/lack9921/UFI-Proxy-Studio/main/backend/debug_api.sh",
@@ -14,6 +14,11 @@
       "url": "https://raw.githubusercontent.com/lack9921/UFI-Proxy-Studio/main/backend/debug_service.sh",
       "sha256": "a5fb43739a660e56da55d5f17aa00f20cfb691166c648254354b7c7734eeedb6",
       "target": "/data/clash/Scripts/debug_service.sh"
+    },
+    "main": {
+      "url": "https://raw.githubusercontent.com/lack9921/UFI-Proxy-Studio/main/backend/main.sh",
+      "sha256": "7213e9185fc0fd34dc7af4a68f818b2010835bb641cf1055537787d2113c039e",
+      "target": "/data/clash/Scripts/main.sh"
     }
   }
 }
